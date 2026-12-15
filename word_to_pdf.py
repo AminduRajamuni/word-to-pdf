@@ -26,11 +26,29 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 APP_TITLE = "Word to PDF Converter"
-FONT = ("Times New Roman", 11)
-FONT_BOLD = ("Times New Roman", 11, "bold")
-FONT_TITLE = ("Times New Roman", 16, "bold")
-FG = "black"
-BG = "white"
+
+# Modern light colours
+C = {
+    "page": "#F3F4F8",
+    "card": "#FFFFFF",
+    "text": "#1F2937",
+    "muted": "#6B7280",
+    "border": "#E5E7EB",
+    "accent": "#2563EB",
+    "accent_hover": "#1D4ED8",
+    "accent_off": "#A5B4FC",
+    "accent_soft": "#DBEAFE",
+    "hover": "#EEF2F7",
+    "ok": "#15803D",
+    "bad": "#B91C1C",
+    "warn": "#B45309",
+}
+
+FONT_FAMILY = "Segoe UI"          # the clean Windows font
+FONT_BODY = (FONT_FAMILY, 10)
+FONT_SMALL = (FONT_FAMILY, 9)
+FONT_HEAD = (FONT_FAMILY, 11, "bold")
+FONT_TITLE = (FONT_FAMILY, 18, "bold")
 
 LIBREOFFICE_CANDIDATES = [
     r"C:\Program Files\LibreOffice\program\soffice.exe",
@@ -168,6 +186,76 @@ def convert_one(docx_path, out_dir):
 
 
 # ---------------------------------------------------------------------------
+# Sharp display and styling
+# ---------------------------------------------------------------------------
+
+def make_display_sharp():
+    """
+    Tell Windows this app handles high-resolution screens itself.
+    Without this, Windows blurs the window on screens scaled to 125%, 150%, etc.
+    Must run before the window is created.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor DPI aware
+    except Exception:
+        try:
+            import ctypes
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def setup_styles(root, scale):
+    """Give every widget a modern, flat look."""
+    style = ttk.Style(root)
+    style.theme_use("clam")
+
+    style.configure(".", font=FONT_BODY, background=C["page"], foreground=C["text"])
+
+    style.configure("Page.TFrame", background=C["page"])
+    style.configure("Card.TFrame", background=C["card"])
+
+    style.configure("Title.TLabel", font=FONT_TITLE, background=C["page"], foreground=C["text"])
+    style.configure("Subtitle.TLabel", font=FONT_BODY, background=C["page"], foreground=C["muted"])
+    style.configure("Chip.TLabel", font=FONT_SMALL, background=C["page"], foreground=C["muted"])
+    style.configure("CardTitle.TLabel", font=FONT_HEAD, background=C["card"], foreground=C["text"])
+    style.configure("CardText.TLabel", font=FONT_BODY, background=C["card"], foreground=C["muted"])
+    style.configure("Status.TLabel", font=FONT_BODY, background=C["card"], foreground=C["text"])
+
+    style.configure("TButton", font=FONT_BODY, padding=(14, 7), background=C["card"],
+                    foreground=C["text"], bordercolor=C["border"], lightcolor=C["card"],
+                    darkcolor=C["card"], focusthickness=0, relief="flat")
+    style.map("TButton",
+              background=[("active", C["hover"]), ("disabled", C["card"])],
+              foreground=[("disabled", C["muted"])])
+
+    style.configure("Accent.TButton", font=FONT_HEAD, padding=(18, 11), background=C["accent"],
+                    foreground="#FFFFFF", bordercolor=C["accent"], lightcolor=C["accent"],
+                    darkcolor=C["accent"], focusthickness=0, relief="flat")
+    style.map("Accent.TButton",
+              background=[("active", C["accent_hover"]), ("disabled", C["accent_off"])],
+              foreground=[("disabled", "#FFFFFF")])
+
+    style.configure("Accent.Horizontal.TProgressbar", background=C["accent"],
+                    troughcolor=C["border"], bordercolor=C["border"],
+                    lightcolor=C["accent"], darkcolor=C["accent"],
+                    thickness=int(8 * scale))
+
+    style.configure("Treeview", font=FONT_BODY, rowheight=int(30 * scale),
+                    background=C["card"], fieldbackground=C["card"],
+                    foreground=C["text"], bordercolor=C["border"], relief="flat")
+    style.map("Treeview",
+              background=[("selected", C["accent_soft"])],
+              foreground=[("selected", C["text"])])
+    style.configure("Treeview.Heading", font=FONT_SMALL, background=C["card"],
+                    foreground=C["muted"], relief="flat", bordercolor=C["card"])
+    style.map("Treeview.Heading", background=[("active", C["card"])])
+
+
+# ---------------------------------------------------------------------------
 # The window
 # ---------------------------------------------------------------------------
 
@@ -180,153 +268,217 @@ class App:
         self.messages = queue.Queue()
         self.working = False
 
+        # 1.0 at normal 100% scaling, 1.5 at 150%, and so on
+        self.scale = root.winfo_fpixels("1i") / 96
+
         root.title(APP_TITLE)
-        root.geometry("660x600")
-        root.minsize(620, 560)
-        root.configure(bg=BG)
+        root.configure(bg=C["page"])
+        root.geometry(f"{int(780 * self.scale)}x{int(840 * self.scale)}")
+        root.minsize(int(680 * self.scale), int(760 * self.scale))
 
-        # --- Title -----------------------------------------------------------
-        tk.Label(root, text=APP_TITLE, font=FONT_TITLE, bg=BG, fg=FG).pack(pady=(14, 0))
-        tk.Label(root, text="Turns Word (.docx) files into PDF files. Works offline.",
-                 font=FONT, bg=BG, fg=FG).pack()
+        setup_styles(root, self.scale)
 
-        self.engine_label = tk.Label(root, text=self.engine_status_text(),
-                                     font=FONT, bg=BG, fg=FG, justify="center")
-        self.engine_label.pack(pady=(6, 4))
+        page = ttk.Frame(root, style="Page.TFrame", padding=(28, 24))
+        page.pack(fill="both", expand=True)
 
-        # --- Step 1: files ---------------------------------------------------
-        self.section("1. Choose your Word files", pady=(8, 2))
+        self.build_header(page)
+        self.build_files_card(page)
+        self.build_output_card(page)
+        self.build_convert_card(page)
+        self.build_log_card(page)
 
-        list_frame = tk.Frame(root, bg=BG)
-        list_frame.pack(fill="both", expand=True, padx=20)
-        scrollbar = tk.Scrollbar(list_frame)
-        scrollbar.pack(side="right", fill="y")
-        self.listbox = tk.Listbox(list_frame, font=FONT, height=7, fg=FG, bg=BG,
-                                  selectmode="extended",
-                                  yscrollcommand=scrollbar.set)
-        self.listbox.pack(side="left", fill="both", expand=True)
-        scrollbar.config(command=self.listbox.yview)
+        ttk.Button(page, text="Open output folder",
+                   command=self.open_output_folder).pack(anchor="e", pady=(2, 0))
 
-        row = tk.Frame(root, bg=BG)
-        row.pack(pady=6)
-        self.button(row, "Add Files", self.add_files, 0)
-        self.button(row, "Remove Selected", self.remove_selected, 1)
-        self.button(row, "Clear List", self.clear_list, 2)
-
-        # --- Step 2: output folder -------------------------------------------
-        self.section("2. Where should the PDFs be saved?", pady=(8, 2))
-        self.output_label = tk.Label(root, text=self.output_text(), font=FONT,
-                                     bg=BG, fg=FG)
-        self.output_label.pack()
-
-        row = tk.Frame(root, bg=BG)
-        row.pack(pady=6)
-        self.button(row, "Choose Output Folder", self.choose_output, 0)
-        self.button(row, "Save Next to Each File", self.reset_output, 1)
-
-        # --- Step 3: convert -------------------------------------------------
-        self.section("3. Convert", pady=(8, 2))
-        self.convert_button = tk.Button(root, text="Convert to PDF", font=FONT_BOLD,
-                                        width=24, fg=FG, bg=BG,
-                                        command=self.start_convert)
-        self.convert_button.pack(pady=4)
-
-        self.progress = ttk.Progressbar(root, mode="determinate", length=440)
-        self.progress.pack(pady=4)
-
-        self.status_label = tk.Label(root, text="Add files to begin.", font=FONT,
-                                     bg=BG, fg=FG)
-        self.status_label.pack()
-
-        # --- Log -------------------------------------------------------------
-        log_frame = tk.Frame(root, bg=BG)
-        log_frame.pack(fill="both", expand=True, padx=20, pady=(8, 4))
-        log_scroll = tk.Scrollbar(log_frame)
-        log_scroll.pack(side="right", fill="y")
-        self.log = tk.Text(log_frame, height=7, font=FONT, fg=FG, bg=BG, wrap="word",
-                           yscrollcommand=log_scroll.set, state="disabled")
-        self.log.pack(side="left", fill="both", expand=True)
-        log_scroll.config(command=self.log.yview)
-
-        self.open_button = tk.Button(root, text="Open Output Folder", font=FONT,
-                                     fg=FG, bg=BG, command=self.open_output_folder)
-        self.open_button.pack(pady=(4, 12))
-
+        self.refresh_engine_status()
         self.root.after(100, self.poll_messages)
 
-    # ----- small helpers ----------------------------------------------------
+    # ----- building the page -----------------------------------------------
 
-    def section(self, text, pady):
-        tk.Label(self.root, text=text, font=FONT_BOLD, bg=BG, fg=FG).pack(
-            anchor="center", pady=pady)
+    def build_header(self, page):
+        header = ttk.Frame(page, style="Page.TFrame")
+        header.pack(fill="x", pady=(0, 18))
 
-    def button(self, parent, text, command, column):
-        tk.Button(parent, text=text, font=FONT, width=18, fg=FG, bg=BG,
-                  command=command).grid(row=0, column=column, padx=6)
+        left = ttk.Frame(header, style="Page.TFrame")
+        left.pack(side="left", anchor="n")
+        ttk.Label(left, text=APP_TITLE, style="Title.TLabel").pack(anchor="w")
+        ttk.Label(left, text="Turn Word (.docx) files into PDF files. Works offline.",
+                  style="Subtitle.TLabel").pack(anchor="w", pady=(2, 0))
 
-    def engine_status_text(self):
-        word = "ready" if word_engine_ready() else "not ready (run setup first)"
-        soffice = find_libreoffice()
-        libre = "found" if soffice else "not installed"
-        return f"Microsoft Word: {word}     LibreOffice: {libre}"
+        chips = ttk.Frame(header, style="Page.TFrame")
+        chips.pack(side="right", anchor="ne")
+        self.word_chip = ttk.Label(chips, style="Chip.TLabel")
+        self.word_chip.pack(anchor="e")
+        self.libre_chip = ttk.Label(chips, style="Chip.TLabel")
+        self.libre_chip.pack(anchor="e", pady=(4, 0))
 
-    def output_text(self):
+    def make_card(self, page, title, subtitle=None, expand=False):
+        card = ttk.Frame(page, style="Card.TFrame", padding=18)
+        card.pack(fill="both" if expand else "x", expand=expand, pady=(0, 14))
+        ttk.Label(card, text=title, style="CardTitle.TLabel").pack(anchor="w")
+        if subtitle:
+            ttk.Label(card, text=subtitle, style="CardText.TLabel").pack(anchor="w", pady=(2, 12))
+        return card
+
+    def build_files_card(self, page):
+        card = self.make_card(page, "1.  Word files", "Add one or more .docx files.")
+
+        body = ttk.Frame(card, style="Card.TFrame")
+        body.pack(fill="both", expand=True)
+
+        self.tree = ttk.Treeview(body, columns=("name", "location"), show="headings",
+                                 selectmode="extended", height=6)
+        self.tree.heading("name", text="File", anchor="w")
+        self.tree.heading("location", text="Location", anchor="w")
+        self.tree.column("name", width=int(250 * self.scale), anchor="w", stretch=False)
+        self.tree.column("location", width=int(420 * self.scale), anchor="w", stretch=True)
+
+        scroll = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+        row = ttk.Frame(card, style="Card.TFrame")
+        row.pack(fill="x", pady=(12, 0))
+        ttk.Button(row, text="Add files", command=self.add_files).pack(side="left")
+        ttk.Button(row, text="Remove selected", command=self.remove_selected).pack(side="left", padx=8)
+        ttk.Button(row, text="Clear all", command=self.clear_list).pack(side="left")
+        self.file_count = ttk.Label(row, style="CardText.TLabel", text="No files yet")
+        self.file_count.pack(side="right")
+
+    def build_output_card(self, page):
+        card = self.make_card(page, "2.  Save location", "Where the PDF files should go.")
+        row = ttk.Frame(card, style="Card.TFrame")
+        row.pack(fill="x")
+        self.output_label = ttk.Label(row, style="CardText.TLabel",
+                                      wraplength=int(480 * self.scale), justify="left")
+        self.output_label.pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="Choose folder", command=self.choose_output).pack(side="left", padx=(8, 0))
+        ttk.Button(row, text="Same as originals", command=self.reset_output).pack(side="left", padx=(8, 0))
+        self.update_output_label()
+
+    def build_convert_card(self, page):
+        card = self.make_card(page, "3.  Convert")
+        self.convert_button = ttk.Button(card, text="Convert to PDF",
+                                         style="Accent.TButton", command=self.start_convert)
+        self.convert_button.pack(fill="x")
+
+        self.progress = ttk.Progressbar(card, mode="determinate",
+                                        style="Accent.Horizontal.TProgressbar")
+        self.progress.pack(fill="x", pady=(16, 8))
+
+        self.status_label = ttk.Label(card, text="Add files to begin.", style="Status.TLabel")
+        self.status_label.pack(anchor="w")
+
+    def build_log_card(self, page):
+        card = self.make_card(page, "Activity", expand=True)
+        frame = ttk.Frame(card, style="Card.TFrame")
+        frame.pack(fill="both", expand=True)
+
+        scroll = ttk.Scrollbar(frame, orient="vertical")
+        self.log = tk.Text(frame, height=7, wrap="word", font=FONT_SMALL,
+                           bg=C["card"], fg=C["text"], relief="flat", borderwidth=0,
+                           highlightthickness=0, padx=4, pady=4,
+                           yscrollcommand=scroll.set, state="disabled")
+        scroll.config(command=self.log.yview)
+        self.log.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+        self.log.tag_configure("ok", foreground=C["ok"])
+        self.log.tag_configure("bad", foreground=C["bad"])
+        self.log.tag_configure("muted", foreground=C["muted"])
+        self.log.tag_configure("head", font=(FONT_FAMILY, 9, "bold"))
+
+    # ----- status and helpers ----------------------------------------------
+
+    def refresh_engine_status(self):
+        if word_engine_ready():
+            self.word_chip.config(text="●  Microsoft Word: ready", foreground=C["ok"])
+        else:
+            self.word_chip.config(text="●  Microsoft Word: not set up", foreground=C["warn"])
+
+        if find_libreoffice():
+            self.libre_chip.config(text="●  LibreOffice: found", foreground=C["ok"])
+        else:
+            self.libre_chip.config(text="●  LibreOffice: not installed", foreground=C["muted"])
+
+    def update_output_label(self):
         if self.output_dir:
-            return f"Saving to: {self.output_dir}"
-        return "Saving next to each Word file."
+            self.output_label.config(text=f"Saving to:  {self.output_dir}")
+        else:
+            self.output_label.config(text="Saving next to each Word file.")
 
-    def write_log(self, text):
+    def update_file_count(self):
+        count = len(self.files)
+        if count == 0:
+            self.file_count.config(text="No files yet")
+        elif count == 1:
+            self.file_count.config(text="1 file")
+        else:
+            self.file_count.config(text=f"{count} files")
+
+    def set_status(self, text, color=None):
+        self.status_label.config(text=text, foreground=color or C["text"])
+
+    def write_log(self, text, tag=None):
         self.log.config(state="normal")
-        self.log.insert("end", text + "\n")
+        if tag:
+            self.log.insert("end", text + "\n", tag)
+        else:
+            self.log.insert("end", text + "\n")
         self.log.see("end")
         self.log.config(state="disabled")
 
     def set_busy(self, busy):
         self.working = busy
-        state = "disabled" if busy else "normal"
-        self.convert_button.config(state=state)
-        self.open_button.config(state=state)
+        if busy:
+            self.convert_button.state(["disabled"])
+        else:
+            self.convert_button.state(["!disabled"])
 
-    # ----- step 1: files ---------------------------------------------------
+    # ----- step 1: files --------------------------------------------------
 
     def add_files(self):
         paths = filedialog.askopenfilenames(
             title="Choose Word files",
             filetypes=[("Word documents", "*.docx")],
         )
-        added = 0
         for path in paths:
             if path not in self.files:
                 self.files.append(path)
-                self.listbox.insert("end", path)
-                added += 1
-        if added:
-            self.status_label.config(text=f"{len(self.files)} file(s) ready to convert.")
+                self.tree.insert("", "end", iid=path,
+                                 values=(os.path.basename(path), os.path.dirname(path)))
+        self.update_file_count()
+        if self.files and not self.working:
+            self.set_status(f"{len(self.files)} file(s) ready to convert.")
 
     def remove_selected(self):
-        for index in reversed(self.listbox.curselection()):
-            self.listbox.delete(index)
-            del self.files[index]
-        self.status_label.config(text=f"{len(self.files)} file(s) ready to convert.")
+        for iid in self.tree.selection():
+            self.tree.delete(iid)
+            self.files.remove(iid)
+        self.update_file_count()
+        if not self.files:
+            self.set_status("Add files to begin.")
 
     def clear_list(self):
         self.files.clear()
-        self.listbox.delete(0, "end")
-        self.status_label.config(text="Add files to begin.")
+        self.tree.delete(*self.tree.get_children())
+        self.update_file_count()
+        self.set_status("Add files to begin.")
 
-    # ----- step 2: output --------------------------------------------------
+    # ----- step 2: output -------------------------------------------------
 
     def choose_output(self):
         folder = filedialog.askdirectory(title="Choose the folder for the PDFs")
         if folder:
             self.output_dir = folder
-            self.output_label.config(text=self.output_text())
+            self.update_output_label()
 
     def reset_output(self):
         self.output_dir = None
-        self.output_label.config(text=self.output_text())
+        self.update_output_label()
 
-    # ----- step 3: convert -------------------------------------------------
+    # ----- step 3: convert ------------------------------------------------
 
     def start_convert(self):
         if self.working:
@@ -337,8 +489,8 @@ class App:
 
         self.set_busy(True)
         self.progress.config(maximum=len(self.files), value=0)
-        self.status_label.config(text="Converting... please wait.")
-        self.write_log("---- Starting conversion ----")
+        self.set_status("Converting... please wait.")
+        self.write_log(f"Starting: {len(self.files)} file(s)", "head")
 
         worker = threading.Thread(
             target=self.worker,
@@ -354,17 +506,17 @@ class App:
         used_dir = None
         for number, path in enumerate(files, start=1):
             name = os.path.basename(path)
-            self.messages.put(("log", f"[{number}/{len(files)}] {name}"))
+            self.messages.put(("log", f"[{number}/{len(files)}]  {name}", None))
             target_dir = output_dir or os.path.dirname(path)
             try:
                 final_path, engine = convert_one(path, target_dir)
                 ok_count += 1
                 used_dir = target_dir
-                self.messages.put(("log", f"    Done: {os.path.basename(final_path)} "
-                                          f"(made with {engine})"))
+                self.messages.put(("log", f"      Done: {os.path.basename(final_path)} "
+                                          f"(made with {engine})", "ok"))
             except Exception as err:
                 fail_count += 1
-                self.messages.put(("log", f"    FAILED: {err}"))
+                self.messages.put(("log", f"      Failed: {err}", "bad"))
             self.messages.put(("progress", number))
         self.messages.put(("done", ok_count, fail_count, used_dir))
 
@@ -375,7 +527,7 @@ class App:
                 message = self.messages.get_nowait()
                 kind = message[0]
                 if kind == "log":
-                    self.write_log(message[1])
+                    self.write_log(message[1], message[2])
                 elif kind == "progress":
                     self.progress["value"] = message[1]
                 elif kind == "done":
@@ -388,17 +540,17 @@ class App:
         self.set_busy(False)
         if used_dir:
             self.last_output_dir = used_dir
-        self.write_log(f"---- Finished: {ok_count} converted, {fail_count} failed ----")
+        self.write_log(f"Finished: {ok_count} converted, {fail_count} failed.", "head")
+        self.refresh_engine_status()
+
         if fail_count:
-            self.status_label.config(text=f"Finished with {fail_count} error(s). See the log.")
-        else:
-            self.status_label.config(text=f"All {ok_count} file(s) converted.")
-        if ok_count and not fail_count:
-            messagebox.showinfo("Finished", f"{ok_count} PDF file(s) created.")
-        elif fail_count:
+            self.set_status(f"Finished with {fail_count} error(s). See the activity log.", C["bad"])
             messagebox.showwarning("Finished",
                                    f"{ok_count} converted, {fail_count} failed.\n"
-                                   "Check the log for details.")
+                                   "Check the activity log for details.")
+        else:
+            self.set_status(f"All {ok_count} file(s) converted.", C["ok"])
+            messagebox.showinfo("Finished", f"{ok_count} PDF file(s) created.")
 
     def open_output_folder(self):
         folder = self.output_dir or self.last_output_dir
@@ -411,7 +563,10 @@ class App:
 
 
 def main():
+    make_display_sharp()          # must come before the window is created
     root = tk.Tk()
+    # Make text size match the screen's real scaling (for example 150%)
+    root.tk.call("tk", "scaling", root.winfo_fpixels("1i") / 72)
     App(root)
     root.mainloop()
 
